@@ -14,16 +14,33 @@ class Exporter:
 
     def __init__(self, export_dir: Optional[Path] = None, fmt: str = "json") -> None:
         self._export_dir = export_dir or get_export_dir()
-        self._format = fmt
+        self._format = self._normalize_format(fmt)
         self._export_dir.mkdir(parents=True, exist_ok=True)
 
+    @staticmethod
+    def _normalize_format(fmt: object) -> str:
+        """Normalize format name case-insensitively; default to json."""
+        if isinstance(fmt, str) and fmt.strip().lower() in ("json", "csv"):
+            return fmt.strip().lower()
+        return "json"
+
     def _generate_filename(self, ext: str) -> Path:
-        """Generate a timestamped filename."""
-        ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
-        return self._export_dir / f"botyaradash_{ts}.{ext}"
+        """Generate a unique timestamped filename.
+
+        Microsecond precision plus a counter suffix guarantee that two
+        exports within the same second never overwrite each other.
+        """
+        ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+        path = self._export_dir / f"botyaradash_{ts}.{ext}"
+        counter = 1
+        while path.exists():
+            path = self._export_dir / f"botyaradash_{ts}_{counter}.{ext}"
+            counter += 1
+        return path
 
     def export_snapshot(self, data: dict[str, Any]) -> Path:
-        """Export a single snapshot."""
+        """Export a single snapshot (does not mutate the caller's dict)."""
+        data = dict(data)
         data["export_time"] = datetime.datetime.now().isoformat()
 
         if self._format == "csv":
@@ -56,8 +73,13 @@ class Exporter:
         for key, value in data.items():
             full_key = f"{prefix}.{key}" if prefix else key
             if isinstance(value, dict):
-                flat.update(self._flatten(value, full_key))
+                if value:
+                    flat.update(self._flatten(value, full_key))
+                else:
+                    flat[full_key] = ""
             elif isinstance(value, (list, tuple)):
+                if not value:
+                    flat[full_key] = ""
                 for i, item in enumerate(value):
                     if isinstance(item, dict):
                         flat.update(self._flatten(item, f"{full_key}[{i}]"))
@@ -76,6 +98,6 @@ class Exporter:
         return self.export_snapshot(data)
 
     def set_format(self, fmt: str) -> None:
-        """Set export format."""
-        if fmt in ("json", "csv"):
-            self._format = fmt
+        """Set export format (invalid values are ignored)."""
+        if isinstance(fmt, str) and fmt.strip().lower() in ("json", "csv"):
+            self._format = fmt.strip().lower()

@@ -31,27 +31,48 @@ class BatteryCollector(BaseCollector):
         if battery is None:
             return {"available": False}
 
+        # psutil may report percent/secsleft as None on some platforms;
+        # never let that propagate into comparisons/formatting downstream.
+        percent = battery.percent
+        if not isinstance(percent, (int, float)) or isinstance(percent, bool):
+            percent = 0
+        else:
+            percent = max(0, min(100, percent))
+
+        raw_secsleft = battery.secsleft
+        valid_secsleft = (
+            raw_secsleft
+            if isinstance(raw_secsleft, (int, float))
+            and not isinstance(raw_secsleft, bool)
+            and raw_secsleft > 0
+            else None
+        )
+
         # Calculate time left
-        time_left = None
-        if battery.secsleft > 0:
-            hours = battery.secsleft // 3600
-            minutes = (battery.secsleft % 3600) // 60
+        time_left: str
+        if valid_secsleft is not None:
+            total_seconds = int(valid_secsleft)
+            hours = total_seconds // 3600
+            minutes = (total_seconds % 3600) // 60
             time_left = f"{hours}h {minutes}m"
-        elif battery.secsleft == psutil.POWER_TIME_UNLIMITED:
+        elif raw_secsleft == psutil.POWER_TIME_UNLIMITED:
             time_left = "∞"
-        elif battery.secsleft == psutil.POWER_TIME_UNKNOWN:
+        elif raw_secsleft == psutil.POWER_TIME_UNKNOWN:
+            time_left = "?"
+        else:
             time_left = "?"
 
-        if battery.power_plugged:
-            status = "charging" if battery.percent < 100 else "full"
+        plugged = bool(battery.power_plugged)
+        if plugged:
+            status = "charging" if percent < 100 else "full"
         else:
             status = "discharging"
 
         return {
             "available": True,
-            "percent": battery.percent,
-            "plugged": battery.power_plugged,
+            "percent": percent,
+            "plugged": plugged,
             "status": status,
             "time_left": time_left,
-            "seconds_left": battery.secsleft if battery.secsleft > 0 else None,
+            "seconds_left": int(valid_secsleft) if valid_secsleft is not None else None,
         }

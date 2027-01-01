@@ -3,4 +3,3 @@ rich>=13.0.0
 click>=8.1.0
 GPUtil>=1.4.0
 toml>=0.10.2
-pynput>=1.7.6

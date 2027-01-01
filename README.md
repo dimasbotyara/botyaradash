@@ -66,7 +66,7 @@
 
 ```bash
 # Clone the repository
-git clone https://github.com/yourusername/botyaradash.git
+git clone https://github.com/dimasbotyara/botyaradash.git
 cd botyaradash
 
 # Install dependencies
@@ -102,7 +102,7 @@ python main.py [OPTIONS]
 | `--theme` | Choose a color theme | `--theme dracula` |
 | `--lang` | Set language (`en` / `ru`) | `--lang ru` |
 | `--layout` | Layout mode (`full` / `compact` / `minimal`) | `--layout compact` |
-| `--refresh` | Refresh rate in seconds | `--refresh 1.0` |
+| `--refresh` | Refresh interval in seconds | `--refresh 1.0` |
 | `--export` | Auto-export format | `--export json` |
 | `--export-interval` | Auto-export interval (sec) | `--export-interval 30` |
 | `--no-gpu` | Disable GPU monitoring | `--no-gpu` |

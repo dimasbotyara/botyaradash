@@ -1,11 +1,13 @@
 """Main dashboard rendering for botyaradash."""
 
 import datetime
+import math
 import time as _time
 from typing import Any, Optional
 
 from rich.columns import Columns
 from rich.console import Group
+from rich.markup import escape
 from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
@@ -27,6 +29,16 @@ from ui.widgets import (
 )
 
 
+def _num(value: Any, default: float = 0.0) -> float:
+    """Finite float or default (snapshot fields should be numeric,
+    but formatting None/str must never crash rendering)."""
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return default
+    return number if math.isfinite(number) else default
+
+
 class DashboardRenderer:
     """Renders the complete dashboard using Tables and Panels only."""
 
@@ -35,7 +47,8 @@ class DashboardRenderer:
         self._history = history
         self._current_tab = 1
         self._show_help = False
-        self._show_per_core = False
+        # Honour the persisted `show_per_core_cpu` config option.
+        self._show_per_core = bool(config.get("show_per_core_cpu"))
         self._status_message: Optional[str] = None
         self._status_time: Optional[float] = None
 
@@ -74,7 +87,7 @@ class DashboardRenderer:
     ) -> Panel:
         """Render the full dashboard as a single Panel."""
         theme = get_theme(self._config.get("theme"))
-        layout_name = self._config.get("layout")
+        layout_name = str(self._config.get("layout") or "").lower()
 
         # Build parts list — will be wrapped in Group
         parts: list[Any] = []
@@ -125,7 +138,9 @@ class DashboardRenderer:
         status = ""
         if self._status_message and self._status_time:
             if _time.time() - self._status_time < 3:
-                status = f" | [{theme.accent}]{self._status_message}[/{theme.accent}]"
+                # Status may contain file paths etc. — escape so user data
+                # can never break (or inject into) Rich markup.
+                status = f" | [{theme.accent}]{escape(str(self._status_message))}[/{theme.accent}]"
             else:
                 self._status_message = None
 
@@ -136,7 +151,7 @@ class DashboardRenderer:
             f"[{theme.dim}]|[/{theme.dim}] "
             f"[{theme.secondary}]🎨 {theme.display_name}[/{theme.secondary}] "
             f"[{theme.dim}]|[/{theme.dim}] "
-            f"[{theme.secondary}]🌐 {self._config.get('language').upper()}[/{theme.secondary}]"
+            f"[{theme.secondary}]🌐 {str(self._config.get('language') or 'en').upper()}[/{theme.secondary}]"
             f"{status}"
         )
 
@@ -191,14 +206,14 @@ class DashboardRenderer:
 
         temp = snapshot.get("cpu_temp")
         if temp is not None:
-            lines.append(f"{temp_icon(temp)} {t('cpu_temp')}: {temp:.0f}°C")
+            lines.append(f"{temp_icon(temp)} {t('cpu_temp')}: {_num(temp):.0f}°C")
 
         net = snapshot.get("network_total", {})
         lines.append(
             f"🌐 {t('network')}: ↑{format_speed(net.get('sent_speed_mbs', 0))} "
             f"↓{format_speed(net.get('recv_speed_mbs', 0))}"
         )
-        lines.append(f"⏱  {t('uptime')}: {snapshot.get('uptime', '?')}")
+        lines.append(f"⏱  {t('uptime')}: {escape(str(snapshot.get('uptime') or '?'))}")
 
         return Panel("\n".join(lines), border_style=theme.border)
 
@@ -225,7 +240,7 @@ class DashboardRenderer:
         # CPU
         cpu_pct = snapshot.get("cpu_percent", 0)
         freq = snapshot.get("cpu_freq_current")
-        freq_s = f" @ {freq:.0f}MHz" if freq else ""
+        freq_s = f" @ {_num(freq):.0f}MHz" if freq else ""
         table.add_row(
             status_dot(cpu_pct, theme),
             t("cpu"),
@@ -255,7 +270,7 @@ class DashboardRenderer:
             table.add_row(
                 temp_icon(temp),
                 t("cpu_temp"),
-                f"[{theme.text}]{temp:.0f}°C[/{theme.text}]",
+                f"[{theme.text}]{_num(temp):.0f}°C[/{theme.text}]",
                 "",
                 sparkline(
                     self._history.values("cpu_temp"), sp_w, theme.sparkline_color
@@ -298,11 +313,11 @@ class DashboardRenderer:
             mount = disk.get("mountpoint", "?")
             d_info = (
                 f"({disk.get('used_gb', 0)}/{disk.get('total_gb', 0)} GB)"
-                f" [{theme.dim}]{dtype}[/{theme.dim}]"
+                f" [{theme.dim}]{escape(str(dtype))}[/{theme.dim}]"
             )
             table.add_row(
                 status_dot(pct, theme),
-                f"{t('disk')} [{theme.dim}]{mount}[/{theme.dim}]",
+                f"{t('disk')} [{theme.dim}]{escape(str(mount))}[/{theme.dim}]",
                 progress_bar(pct, theme, bar_w) + f" {d_info}",
                 colored_percent(pct, theme),
                 "",
@@ -326,13 +341,15 @@ class DashboardRenderer:
         # GPU
         for gpu in snapshot.get("gpus", []):
             load = gpu.get("load_percent", 0)
+            gpu_temp = gpu.get("temperature")
+            temp_s = f"{_num(gpu_temp):.0f}°C" if gpu_temp is not None else "-"
             gpu_info = (
-                f"{gpu.get('temperature', 0)}°C  "
-                f"Mem:{gpu.get('memory_percent', 0):.0f}%"
+                f"{temp_s}  "
+                f"Mem:{_num(gpu.get('memory_percent')):.0f}%"
             )
             table.add_row(
                 status_dot(load, theme),
-                f"{t('gpu')} [{theme.dim}]{gpu.get('name', '?')[:18]}[/{theme.dim}]",
+                f"{t('gpu')} [{theme.dim}]{escape(str(gpu.get('name') or '?')[:18])}[/{theme.dim}]",
                 progress_bar(load, theme, bar_w) + f" {gpu_info}",
                 colored_percent(load, theme),
                 sparkline(
@@ -348,8 +365,8 @@ class DashboardRenderer:
             batt_pct = battery.get("percent", 0)
             plugged = battery.get("plugged", False)
             batt_info = (
-                f"{t(battery.get('status', 'discharging'))}"
-                f" ({battery.get('time_left', '?')})"
+                f"{escape(t(str(battery.get('status') or 'discharging')))}"
+                f" ({escape(str(battery.get('time_left') or '?'))})"
             )
             table.add_row(
                 battery_icon(batt_pct, plugged),
@@ -394,7 +411,7 @@ class DashboardRenderer:
         for i, core_pct in enumerate(per_core):
             freq_s = ""
             if i < len(per_core_freq) and per_core_freq[i]:
-                freq_s = f" {per_core_freq[i]:.0f}MHz"
+                freq_s = f" {_num(per_core_freq[i]):.0f}MHz"
             table.add_row(
                 t("cpu_core", n=i),
                 progress_bar(core_pct, theme, bar_w) + freq_s,
@@ -419,16 +436,16 @@ class DashboardRenderer:
         freq = snapshot.get("cpu_freq_current")
         freq_max = snapshot.get("cpu_freq_max")
         if freq:
-            fs = f"{freq:.0f}"
+            fs = f"{_num(freq):.0f}"
             if freq_max:
-                fs += f" / {freq_max:.0f}"
+                fs += f" / {_num(freq_max):.0f}"
             info_parts.append(
                 f"{t('cpu_freq')}: [{theme.primary}]{fs} MHz[/{theme.primary}]"
             )
         temp = snapshot.get("cpu_temp")
         if temp is not None:
             info_parts.append(
-                f"{t('cpu_temp')}: [{theme.primary}]{temp:.1f}°C[/{theme.primary}]"
+                f"{t('cpu_temp')}: [{theme.primary}]{_num(temp):.1f}°C[/{theme.primary}]"
             )
 
         info_text = "  |  ".join(info_parts)
@@ -518,10 +535,10 @@ class DashboardRenderer:
         for disk in snapshot.get("disks", []):
             pct = disk.get("percent", 0)
             table.add_row(
-                disk.get("mountpoint", "?"),
-                f"[{theme.dim}]{disk.get('device', '?')}[/{theme.dim}]",
-                disk.get("disk_type", "?"),
-                disk.get("fstype", "?"),
+                escape(str(disk.get("mountpoint") or "?")),
+                f"[{theme.dim}]{escape(str(disk.get('device') or '?'))}[/{theme.dim}]",
+                escape(str(disk.get("disk_type") or "?")),
+                escape(str(disk.get("fstype") or "?")),
                 progress_bar(pct, theme, bar_w),
                 f"{disk.get('used_gb', 0)} GB",
                 f"{disk.get('total_gb', 0)} GB",
@@ -531,9 +548,9 @@ class DashboardRenderer:
         io = snapshot.get("disk_io", {})
         io_text = (
             f"📖 {t('read_speed')}: [{theme.primary}]"
-            f"{io.get('read_mb_s', 0):.2f} MB/s[/{theme.primary}]"
+            f"{_num(io.get('read_mb_s')):.2f} MB/s[/{theme.primary}]"
             f"  |  📝 {t('write_speed')}: [{theme.primary}]"
-            f"{io.get('write_mb_s', 0):.2f} MB/s[/{theme.primary}]"
+            f"{_num(io.get('write_mb_s')):.2f} MB/s[/{theme.primary}]"
         )
 
         return Panel(
@@ -561,14 +578,14 @@ class DashboardRenderer:
         table.add_column(f"↓ {t('total')}", justify="right", width=12)
 
         for iface in snapshot.get("network_interfaces", []):
-            ips = ", ".join(iface.get("ip_addresses", []))
+            ips = ", ".join(str(ip) for ip in (iface.get("ip_addresses") or []))
             table.add_row(
-                iface.get("name", "?"),
-                f"[{theme.primary}]{ips or '-'}[/{theme.primary}]",
+                escape(str(iface.get("name") or "?")),
+                f"[{theme.primary}]{escape(ips or '-')}[/{theme.primary}]",
                 f"[{theme.ok}]{format_speed(iface.get('sent_speed_mbs', 0))}[/{theme.ok}]",
                 f"[{theme.primary}]{format_speed(iface.get('recv_speed_mbs', 0))}[/{theme.primary}]",
-                f"{iface.get('sent_total_mb', 0):.1f} MB",
-                f"{iface.get('recv_total_mb', 0):.1f} MB",
+                f"{_num(iface.get('sent_total_mb')):.1f} MB",
+                f"{_num(iface.get('recv_total_mb')):.1f} MB",
             )
 
         net = snapshot.get("network_total", {})
@@ -576,8 +593,8 @@ class DashboardRenderer:
             f"📊 Total: "
             f"↑ [{theme.ok}]{format_speed(net.get('sent_speed_mbs', 0))}[/{theme.ok}]"
             f"  ↓ [{theme.primary}]{format_speed(net.get('recv_speed_mbs', 0))}[/{theme.primary}]"
-            f"  |  ↑ {net.get('sent_total_mb', 0):.1f} MB"
-            f"  ↓ {net.get('recv_total_mb', 0):.1f} MB"
+            f"  |  ↑ {_num(net.get('sent_total_mb')):.1f} MB"
+            f"  ↓ {_num(net.get('recv_total_mb')):.1f} MB"
             f"  |  {sparkline(self._history.values('net_recv'), sp_w, theme.sparkline_color)}"
         )
 
@@ -606,18 +623,18 @@ class DashboardRenderer:
         cpu_table.add_column(t("proc_status"), width=12)
 
         for proc in snapshot.get("top_cpu", []):
-            cpu_pct = proc.get("cpu_percent", 0)
+            cpu_pct = _num(proc.get("cpu_percent"))
             color = (
                 theme.bar_high if cpu_pct > 50
                 else theme.bar_mid if cpu_pct > 20
                 else theme.text
             )
             cpu_table.add_row(
-                str(proc.get("pid", "?")),
-                proc.get("name", "?"),
+                escape(str(proc.get("pid") or "?")),
+                escape(str(proc.get("name") or "?")),
                 f"[{color}]{cpu_pct:.1f}%[/{color}]",
-                f"{proc.get('memory_percent', 0):.1f}%",
-                proc.get("status", "?"),
+                f"{_num(proc.get('memory_percent')):.1f}%",
+                escape(str(proc.get("status") or "?")),
             )
 
         # Top by Memory
@@ -636,18 +653,18 @@ class DashboardRenderer:
         mem_table.add_column(t("proc_status"), width=12)
 
         for proc in snapshot.get("top_mem", []):
-            mem_pct = proc.get("memory_percent", 0)
+            mem_pct = _num(proc.get("memory_percent"))
             color = (
                 theme.bar_high if mem_pct > 50
                 else theme.bar_mid if mem_pct > 20
                 else theme.text
             )
             mem_table.add_row(
-                str(proc.get("pid", "?")),
-                proc.get("name", "?"),
-                f"{proc.get('cpu_percent', 0):.1f}%",
+                escape(str(proc.get("pid") or "?")),
+                escape(str(proc.get("name") or "?")),
+                f"{_num(proc.get('cpu_percent')):.1f}%",
                 f"[{color}]{mem_pct:.1f}%[/{color}]",
-                proc.get("status", "?"),
+                escape(str(proc.get("status") or "?")),
             )
 
         total = snapshot.get("process_total", 0)
@@ -671,13 +688,13 @@ class DashboardRenderer:
     def _render_system_info(self, snapshot: dict[str, Any], theme: Theme) -> Panel:
         sys_info = snapshot.get("system", {})
         lines = [
-            f"🖥  {t('hostname')}: [{theme.primary}]{sys_info.get('hostname', '?')}[/{theme.primary}]",
-            f"💿 {t('os')}: [{theme.primary}]{sys_info.get('os', '?')}[/{theme.primary}]",
-            f"🏗  {t('arch')}: [{theme.primary}]{sys_info.get('arch', '?')}[/{theme.primary}]",
-            f"⚙️  {t('processor_label')}: [{theme.primary}]{sys_info.get('processor', '?')}[/{theme.primary}]",
-            f"🐍 {t('python_version')}: [{theme.primary}]{sys_info.get('python', '?')}[/{theme.primary}]",
-            f"⏱  {t('uptime')}: [{theme.primary}]{sys_info.get('uptime', '?')}[/{theme.primary}]",
-            f"📁 {t('config_path_label')}: [{theme.dim}]{self._config.config_path}[/{theme.dim}]",
+            f"🖥  {t('hostname')}: [{theme.primary}]{escape(str(sys_info.get('hostname') or '?'))}[/{theme.primary}]",
+            f"💿 {t('os')}: [{theme.primary}]{escape(str(sys_info.get('os') or '?'))}[/{theme.primary}]",
+            f"🏗  {t('arch')}: [{theme.primary}]{escape(str(sys_info.get('arch') or '?'))}[/{theme.primary}]",
+            f"⚙️  {t('processor_label')}: [{theme.primary}]{escape(str(sys_info.get('processor') or '?'))}[/{theme.primary}]",
+            f"🐍 {t('python_version')}: [{theme.primary}]{escape(str(sys_info.get('python') or '?'))}[/{theme.primary}]",
+            f"⏱  {t('uptime')}: [{theme.primary}]{escape(str(sys_info.get('uptime') or '?'))}[/{theme.primary}]",
+            f"📁 {t('config_path_label')}: [{theme.dim}]{escape(str(self._config.config_path))}[/{theme.dim}]",
         ]
         return Panel(
             "\n".join(lines),
@@ -694,7 +711,7 @@ class DashboardRenderer:
             lines = []
             for alert in alerts:
                 color = theme.crit if alert.level == "crit" else theme.warn
-                lines.append(f"[{color}]{alert.message}[/{color}]")
+                lines.append(f"[{color}]{escape(str(alert.message))}[/{color}]")
             content = "\n".join(lines)
         return Panel(
             content,
