@@ -1,6 +1,6 @@
 """Main application class for botyaradash."""
 
-import sys
+import math
 import time
 from typing import Any, Callable, Optional
 
@@ -12,7 +12,7 @@ from config import Config
 from export import Exporter
 from history import HistoryManager
 from hotkeys import HotkeyManager
-from i18n import set_language, next_language, get_language, t
+from i18n import set_language, next_language, t
 from ui.dashboard import DashboardRenderer
 from ui.themes import next_theme, prev_theme
 from ui.layouts import next_layout
@@ -82,7 +82,7 @@ class App:
 
         # Export
         self._exporter = Exporter(fmt=self._config.get("export_format"))
-        self._last_export_time: float = 0
+        self._last_export_time: float = time.monotonic()
 
         # Dashboard
         self._dashboard = DashboardRenderer(self._config, self._history)
@@ -170,6 +170,7 @@ class App:
 
     def _toggle_alerts(self) -> None:
         state = self._alerts.toggle()
+        self._config.set("alerts_enabled", state)
         self._dashboard.set_status(f"Alerts: {'ON' if state else 'OFF'}")
 
     def _toggle_help(self) -> None:
@@ -177,6 +178,7 @@ class App:
 
     def _toggle_per_core(self) -> None:
         self._dashboard.show_per_core = not self._dashboard.show_per_core
+        self._config.set("show_per_core_cpu", self._dashboard.show_per_core)
         state = "ON" if self._dashboard.show_per_core else "OFF"
         self._dashboard.set_status(f"Per-core CPU: {state}")
 
@@ -194,13 +196,40 @@ class App:
         self._dashboard.current_tab = tab
         self._dashboard.set_status(f"Tab {tab}")
 
+    @staticmethod
+    def _safe_collect(collect, fallback: dict[str, Any]) -> dict[str, Any]:
+        """Run a collector, returning a shaped fallback on any failure.
+
+        One broken sensor/permission must never kill the whole dashboard.
+        """
+        try:
+            return collect()
+        except Exception:
+            return fallback
+
     def _collect_all(self) -> dict[str, Any]:
         """Collect data from every collector."""
-        cpu_data = self._cpu.collect()
-        mem_data = self._memory.collect()
-        disk_data = self._disk.collect()
-        net_data = self._network.collect()
-        sys_data = self._system.collect()
+        cpu_data = self._safe_collect(lambda: self._cpu.collect(), {
+            "percent": 0, "per_core": [], "freq_current": None, "freq_max": None,
+            "per_core_freq": [], "temperature": None,
+            "logical_cores": 0, "physical_cores": 0,
+        })
+        mem_data = self._safe_collect(lambda: self._memory.collect(), {
+            "ram": {"percent": 0, "used_gb": 0, "total_gb": 0, "available_gb": 0},
+            "swap": {"percent": 0, "used_gb": 0, "total_gb": 0},
+        })
+        disk_data = self._safe_collect(
+            lambda: self._disk.collect(),
+            {"disks": [], "io": {"read_mb_s": 0, "write_mb_s": 0}},
+        )
+        net_data = self._safe_collect(lambda: self._network.collect(), {
+            "interfaces": [],
+            "total": {"sent_total_mb": 0, "recv_total_mb": 0,
+                      "sent_speed_mbs": 0, "recv_speed_mbs": 0},
+        })
+        sys_data = self._safe_collect(
+            lambda: self._system.collect(), {"uptime": "?"}
+        )
 
         snapshot: dict[str, Any] = {
             "cpu_percent": cpu_data["percent"],
@@ -229,17 +258,26 @@ class App:
         }
 
         if self._gpu:
-            gpu_data = self._gpu.collect()
+            gpu_data = self._safe_collect(
+                lambda: self._gpu.collect(), {"gpus": []}
+            )
             snapshot["gpus"] = gpu_data.get("gpus", [])
         else:
             snapshot["gpus"] = []
 
         if self._battery:
-            snapshot["battery"] = self._battery.collect()
+            snapshot["battery"] = self._safe_collect(
+                lambda: self._battery.collect(), {"available": False}
+            )
         else:
             snapshot["battery"] = {"available": False}
 
-        proc_data = self._process.collect()
+        if self._config.get("show_processes"):
+            proc_data = self._safe_collect(lambda: self._process.collect(), {
+                "top_cpu": [], "top_mem": [], "total_count": 0,
+            })
+        else:
+            proc_data = {"top_cpu": [], "top_mem": [], "total_count": 0}
         snapshot["top_cpu"] = proc_data["top_cpu"]
         snapshot["top_mem"] = proc_data["top_mem"]
         snapshot["process_total"] = proc_data["total_count"]
@@ -272,7 +310,7 @@ class App:
         interval = self._config.get("export_interval")
         if interval <= 0:
             return
-        now = time.time()
+        now = time.monotonic()
         if now - self._last_export_time >= interval:
             try:
                 self._exporter.export_snapshot(snapshot)
@@ -283,8 +321,16 @@ class App:
     def run(self) -> None:
         """Main loop."""
         self._running = True
-        refresh_rate = self._config.get("refresh_rate")
-        collect_interval = 1.0 / refresh_rate
+        # refresh_rate is the interval between collections, in seconds
+        # (as documented in --help/README). It used to be inverted
+        # (1.0 / rate), so "--refresh 2" collected every 0.5s.
+        try:
+            collect_interval = float(self._config.get("refresh_rate"))
+        except (TypeError, ValueError):
+            collect_interval = 2.0
+        if not math.isfinite(collect_interval) or collect_interval <= 0:
+            collect_interval = 2.0
+        live_refresh = max(1, min(20, int(round(1.0 / collect_interval))))
 
         self._console.print(
             f"[bold yellow]{t('starting')}[/bold yellow]"
@@ -294,6 +340,9 @@ class App:
         self._hotkeys.start()
 
         try:
+            # Auto-export clock starts at startup: first auto-export is
+            # due one interval from now, not immediately.
+            self._last_export_time = time.monotonic()
             self._last_snapshot = self._collect_all()
             self._update_history(self._last_snapshot)
             self._last_alerts = self._alerts.check_all(self._last_snapshot)
@@ -304,19 +353,21 @@ class App:
 
             with Live(
                 rendered,
-                refresh_per_second=int(refresh_rate) + 1,
+                refresh_per_second=live_refresh,
                 console=self._console,
                 screen=False,
             ) as live:
                 last_collect = time.monotonic()
+                last_render = last_collect
 
                 while self._running:
-                    self._hotkeys.process_pending()
+                    handled = self._hotkeys.process_pending()
 
                     if not self._running:
                         break
 
                     now = time.monotonic()
+                    collected = False
                     if now - last_collect >= collect_interval:
                         self._last_snapshot = self._collect_all()
                         self._update_history(self._last_snapshot)
@@ -325,12 +376,17 @@ class App:
                         )
                         self._auto_export(self._last_snapshot)
                         last_collect = now
+                        collected = True
 
-                    live.update(
-                        self._dashboard.render(
-                            self._last_snapshot, self._last_alerts
+                    # Re-render only on new data / key presses, or once a
+                    # second for the clock — not 20 times per second.
+                    if collected or handled or now - last_render >= 1.0:
+                        live.update(
+                            self._dashboard.render(
+                                self._last_snapshot, self._last_alerts
+                            )
                         )
-                    )
+                        last_render = now
 
                     time.sleep(0.05)
 
@@ -338,8 +394,7 @@ class App:
             pass
         finally:
             self._hotkeys.stop()
-            if self._save_on_exit:
-                self._config.save()
+            if self._save_on_exit and self._config.save():
                 self._console.print(
                     f"[dim]Config saved to {self._config.config_path}[/dim]"
                 )

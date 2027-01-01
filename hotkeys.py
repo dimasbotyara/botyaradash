@@ -104,6 +104,9 @@ class KeyReader:
         try:
             rlist, _, _ = select.select([sys.stdin], [], [], 0.2)
         except (ValueError, OSError):
+            # Closed/invalid stdin (e.g. /dev/null): sleep briefly so the
+            # reader thread does not busy-loop at 100% CPU.
+            time.sleep(0.05)
             return None
 
         if not rlist:
@@ -112,9 +115,13 @@ class KeyReader:
         try:
             ch = sys.stdin.read(1)
         except Exception:
+            time.sleep(0.05)
             return None
 
         if not ch:
+            # EOF (piped stdin exhausted): select() keeps reporting the
+            # stream as readable, so without this pause we spin forever.
+            time.sleep(0.05)
             return None
 
         # Handle escape sequences (arrow keys)

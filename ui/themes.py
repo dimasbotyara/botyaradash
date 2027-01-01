@@ -234,18 +234,25 @@ THEMES: dict[str, Theme] = {
 THEME_NAMES = list(THEMES.keys())
 
 
+def _normalize(name: object) -> str:
+    """Normalize a theme name (case-insensitive); non-strings become ''."""
+    return name.strip().lower() if isinstance(name, str) else ""
+
+
 def get_theme(name: str) -> Theme:
     """Get a theme by name, falling back to default."""
-    return THEMES.get(name, THEMES["default"])
+    return THEMES.get(_normalize(name), THEMES["default"])
 
 
 def next_theme(current: str) -> str:
     """Return the next theme name."""
-    idx = THEME_NAMES.index(current) if current in THEME_NAMES else 0
+    normalized = _normalize(current)
+    idx = THEME_NAMES.index(normalized) if normalized in THEME_NAMES else 0
     return THEME_NAMES[(idx + 1) % len(THEME_NAMES)]
 
 
 def prev_theme(current: str) -> str:
     """Return the previous theme name."""
-    idx = THEME_NAMES.index(current) if current in THEME_NAMES else 0
+    normalized = _normalize(current)
+    idx = THEME_NAMES.index(normalized) if normalized in THEME_NAMES else 0
     return THEME_NAMES[(idx - 1) % len(THEME_NAMES)]

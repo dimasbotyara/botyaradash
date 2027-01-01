@@ -21,7 +21,18 @@ class NetworkCollector(BaseCollector):
         return "network"
 
     def _bytes_to_mb(self, value: float) -> float:
-        return round(value / (1024 ** 2), 2)
+        return round((value or 0) / (1024 ** 2), 2)
+
+    @staticmethod
+    def _is_loopback(iface: str) -> bool:
+        """True for loopback interfaces (lo, lo0, ...).
+
+        A plain ``startswith("lo")`` also matches unrelated interfaces
+        such as ``local0``, so require digits after the prefix.
+        """
+        if iface == "lo":
+            return True
+        return iface.startswith("lo") and iface[2:].isdigit()
 
     def _get_ip_addresses(self) -> dict[str, list[str]]:
         """Get IP addresses per interface."""
@@ -41,7 +52,8 @@ class NetworkCollector(BaseCollector):
 
     def collect(self) -> dict[str, Any]:
         now = time.monotonic()
-        per_nic = psutil.net_io_counters(pernic=True)
+        # net_io_counters(pernic=True) returns None on some platforms.
+        per_nic = psutil.net_io_counters(pernic=True) or {}
         total = psutil.net_io_counters()
         ip_addrs = self._get_ip_addresses()
 
@@ -51,13 +63,13 @@ class NetworkCollector(BaseCollector):
 
         for iface, counters in per_nic.items():
             # Skip loopback
-            if iface.startswith("lo") or iface == "lo0":
+            if self._is_loopback(iface):
                 continue
 
             sent_speed = 0.0
             recv_speed = 0.0
 
-            if self._prev_counters and self._prev_time:
+            if self._prev_counters is not None and self._prev_time is not None:
                 dt = now - self._prev_time
                 if dt > 0 and iface in self._prev_counters:
                     prev = self._prev_counters[iface]

@@ -1,7 +1,5 @@
 """Internationalization support for botyaradash."""
 
-from typing import Optional
-
 # All translation strings
 TRANSLATIONS: dict[str, dict[str, str]] = {
     # General
@@ -363,10 +361,18 @@ _current_lang = "en"
 
 
 def set_language(lang: str) -> None:
-    """Set the current language."""
+    """Set the current language.
+
+    Accepts case-insensitive and locale-style values (``"RU"``, ``"en-US"``,
+    ``"ru_RU"``) since language may come from a hand-edited config file.
+    Unknown/invalid values are ignored (current language is kept).
+    """
     global _current_lang
-    if lang in SUPPORTED_LANGUAGES:
-        _current_lang = lang
+    if not isinstance(lang, str):
+        return
+    normalized = lang.strip().lower().replace("_", "-").split("-")[0]
+    if normalized in SUPPORTED_LANGUAGES:
+        _current_lang = normalized
 
 
 def get_language() -> str:
@@ -379,13 +385,17 @@ def t(key: str, **kwargs: object) -> str:
     entry = TRANSLATIONS.get(key, {})
     text = entry.get(_current_lang, entry.get("en", key))
     if kwargs:
-        text = text.format(**kwargs)
+        try:
+            text = text.format(**kwargs)
+        except (KeyError, IndexError, ValueError):
+            # Missing placeholder etc. should never crash the dashboard.
+            pass
     return text
 
 
 def next_language() -> str:
     """Switch to the next language and return its name."""
     global _current_lang
-    idx = SUPPORTED_LANGUAGES.index(_current_lang)
+    idx = SUPPORTED_LANGUAGES.index(_current_lang) if _current_lang in SUPPORTED_LANGUAGES else -1
     _current_lang = SUPPORTED_LANGUAGES[(idx + 1) % len(SUPPORTED_LANGUAGES)]
     return _current_lang

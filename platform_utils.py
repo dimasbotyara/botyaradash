@@ -1,7 +1,6 @@
 import os
 import platform
 import subprocess
-import sys
 from pathlib import Path
 from typing import Optional
 
@@ -100,32 +99,42 @@ def _get_disk_type_macos(device: str) -> str:
             timeout=5,
         )
         output = result.stdout.lower()
-        if "solid state" in output:
-            return "SSD"
+        # Check NVMe first: internal Mac SSDs report both
+        # "Solid State: Yes" and an NVMe/NVMExpress protocol.
         if "nvmexpress" in output or "nvme" in output:
             return "NVMe"
-        if "rotational" in output or "mechanical" in output:
+        # diskutil prints e.g. "Rotational: Yes" / "Solid State: Yes".
+        if "rotational: yes" in output:
+            return "HDD"
+        if "solid state: yes" in output or "rotational: no" in output:
+            return "SSD"
+        if "solid state: no" in output:
             return "HDD"
     except Exception:
         pass
 
-    return "SSD"  # Most modern Macs use SSD
+    return "Unknown"
 
 
 def _get_disk_type_windows(device: str) -> str:
-    """Detect disk type on Windows."""
-    try:
-        # Use PowerShell to get media type
-        drive_letter = device.rstrip("\\").rstrip(":")
-        ps_cmd = (
-            f"Get-PhysicalDisk | Get-Disk | Get-Partition | "
-            f"Where-Object DriveLetter -eq '{drive_letter}' | "
-            f"Get-Disk | Get-PhysicalDisk | "
-            f"Select-Object -ExpandProperty MediaType"
-        )
+    """Detect disk type on Windows for the drive containing `device`."""
+    # device looks like "C:\" — extract just the drive letter. Validating
+    # it as a single letter also keeps it safe to embed in the PS command.
+    letter = ""
+    if isinstance(device, str) and len(device) >= 2 and device[1] == ":" and device[0].isalpha():
+        letter = device[0].upper()
+    if not letter:
+        return "Unknown"
 
-        # Simpler approach
-        ps_cmd = "Get-PhysicalDisk | Select-Object DeviceId, MediaType | ConvertTo-Json"
+    try:
+        # Ask for the physical disk that hosts this partition only
+        # (the previous version listed *all* disks and guessed from
+        # whichever of SSD/HDD appeared first in the combined output).
+        ps_cmd = (
+            f"Get-Partition -DriveLetter '{letter}' -ErrorAction Stop | "
+            "Get-Disk | Get-PhysicalDisk | "
+            "Select-Object -ExpandProperty MediaType"
+        )
         result = subprocess.run(
             ["powershell", "-Command", ps_cmd],
             capture_output=True,
@@ -139,8 +148,6 @@ def _get_disk_type_windows(device: str) -> str:
                 return "SSD"
             if "hdd" in output:
                 return "HDD"
-            if "nvme" in output:
-                return "NVMe"
     except Exception:
         pass
 
@@ -157,14 +164,19 @@ def get_cpu_temp() -> Optional[float]:
         # Try common sensor names
         for name in ("coretemp", "cpu_thermal", "k10temp", "zenpower", "acpitz"):
             if name in temps:
-                readings = temps[name]
-                if readings:
-                    return readings[0].current
+                for entry in temps[name] or []:
+                    if entry.current is not None:
+                        return entry.current
 
-        # Fallback: first available sensor
-        for entries in temps.values():
-            if entries:
-                return entries[0].current
+        # Fallback: a sensor whose name looks CPU-related. Returning an
+        # arbitrary sensor (GPU, NVMe, ambient, ...) as "CPU temp" would
+        # produce false temperature alerts, so prefer None over guessing.
+        for name, entries in temps.items():
+            lowered = str(name).lower()
+            if any(key in lowered for key in ("cpu", "core", "package", "tctl", "tdie")):
+                for entry in entries or []:
+                    if entry.current is not None:
+                        return entry.current
     except (AttributeError, Exception):
         # sensors_temperatures() not available on all platforms
         pass
@@ -206,12 +218,12 @@ def get_system_info() -> dict:
             info["os"] = f"{distro.name()} {distro.version()}"
         except ImportError:
             try:
-                with open("/etc/os-release") as f:
+                with open("/etc/os-release", encoding="utf-8", errors="replace") as f:
                     for line in f:
                         if line.startswith("PRETTY_NAME="):
                             info["os"] = line.split("=", 1)[1].strip().strip('"')
                             break
-            except FileNotFoundError:
+            except OSError:
                 pass
     elif system == "macos":
         try:

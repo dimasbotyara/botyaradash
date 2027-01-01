@@ -1,11 +1,39 @@
 """Alert system for botyaradash."""
 
+import math
 import time
 from dataclasses import dataclass, field
-from typing import Optional
+from typing import Any, Optional
 
 from config import Config
 from i18n import t
+
+
+def _num(value: Any, default: float = 0.0) -> float:
+    """Coerce to a finite float, falling back to default."""
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return default
+    return number if math.isfinite(number) else default
+
+
+def _num_or_none(value: Any) -> Optional[float]:
+    """Coerce to a finite float or None if not possible."""
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
+
+
+# Fallback thresholds (mirrors config.DEFAULTS) if config has bad values.
+_DEFAULT_THRESHOLDS = {
+    "alert_cpu_threshold": 90.0,
+    "alert_ram_threshold": 90.0,
+    "alert_disk_threshold": 95.0,
+    "alert_temp_threshold": 85.0,
+}
 
 
 @dataclass
@@ -26,7 +54,7 @@ class AlertManager:
         self._active_alerts: list[Alert] = []
         self._history: list[Alert] = []
         self._max_history = 100
-        self._enabled = config.get("alerts_enabled")
+        self._enabled = bool(config.get("alerts_enabled"))
         self._cooldowns: dict[str, float] = {}
         self._cooldown_seconds = 10.0
 
@@ -35,9 +63,16 @@ class AlertManager:
         return self._enabled
 
     def toggle(self) -> bool:
-        """Toggle alerts on/off. Returns new state."""
+        """Toggle alerts on/off. Returns new state (and persists it to config)."""
         self._enabled = not self._enabled
+        try:
+            self._config.set("alerts_enabled", self._enabled)
+        except Exception:
+            pass
         return self._enabled
+
+    def _threshold(self, key: str) -> float:
+        return _num(self._config.get(key), _DEFAULT_THRESHOLDS[key])
 
     def check_all(self, snapshot: dict) -> list[Alert]:
         """Check all thresholds and return active alerts."""
@@ -76,31 +111,35 @@ class AlertManager:
         if len(self._history) > self._max_history:
             self._history = self._history[-self._max_history:]
 
-    def _check_cpu(self, percent: float) -> None:
-        threshold = self._config.get("alert_cpu_threshold")
-        if percent >= threshold:
-            level = "crit" if percent >= 95 else "warn"
+    def _check_cpu(self, percent: Any) -> None:
+        value = _num(percent)
+        threshold = self._threshold("alert_cpu_threshold")
+        if value >= threshold:
+            level = "crit" if value >= 95 else "warn"
             self._add_alert(
-                t("alert_cpu_high", v=int(percent)),
+                t("alert_cpu_high", v=int(value)),
                 level,
                 "cpu",
             )
 
-    def _check_ram(self, percent: float) -> None:
-        threshold = self._config.get("alert_ram_threshold")
-        if percent >= threshold:
-            level = "crit" if percent >= 95 else "warn"
+    def _check_ram(self, percent: Any) -> None:
+        value = _num(percent)
+        threshold = self._threshold("alert_ram_threshold")
+        if value >= threshold:
+            level = "crit" if value >= 95 else "warn"
             self._add_alert(
-                t("alert_ram_high", v=int(percent)),
+                t("alert_ram_high", v=int(value)),
                 level,
                 "ram",
             )
 
-    def _check_disks(self, disks: list[dict]) -> None:
-        threshold = self._config.get("alert_disk_threshold")
-        for disk in disks:
-            percent = disk.get("percent", 0)
-            name = disk.get("mountpoint", "?")
+    def _check_disks(self, disks: Any) -> None:
+        threshold = self._threshold("alert_disk_threshold")
+        for disk in disks or []:
+            if not isinstance(disk, dict):
+                continue
+            percent = _num(disk.get("percent", 0))
+            name = str(disk.get("mountpoint") or "?")
             if percent >= threshold:
                 level = "crit" if percent >= 98 else "warn"
                 self._add_alert(
@@ -109,14 +148,15 @@ class AlertManager:
                     f"disk_{name}",
                 )
 
-    def _check_temp(self, temp: Optional[float]) -> None:
-        if temp is None:
+    def _check_temp(self, temp: Any) -> None:
+        value = _num_or_none(temp)
+        if value is None:
             return
-        threshold = self._config.get("alert_temp_threshold")
-        if temp >= threshold:
-            level = "crit" if temp >= 95 else "warn"
+        threshold = self._threshold("alert_temp_threshold")
+        if value >= threshold:
+            level = "crit" if value >= 95 else "warn"
             self._add_alert(
-                t("alert_temp_high", v=int(temp)),
+                t("alert_temp_high", v=int(value)),
                 level,
                 "temp",
             )

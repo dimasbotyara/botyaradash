@@ -11,7 +11,10 @@ class ProcessCollector(BaseCollector):
     """Collects top processes by CPU and memory usage."""
 
     def __init__(self, count: int = 8) -> None:
-        self._count = count
+        try:
+            self._count = max(0, int(count))
+        except (TypeError, ValueError):
+            self._count = 8
 
     @property
     def name(self) -> str:
@@ -29,14 +32,18 @@ class ProcessCollector(BaseCollector):
                     if info and info.get("pid") and info.get("pid") != 0:
                         processes.append({
                             "pid": info["pid"],
-                            "name": info.get("name", "?")[:30],
+                            # name/status can be None if the process vanished
+                            # or is inaccessible; fall back to "?".
+                            "name": (info.get("name") or "?")[:30],
                             "cpu_percent": round(info.get("cpu_percent", 0) or 0, 1),
                             "memory_percent": round(
                                 info.get("memory_percent", 0) or 0, 1
                             ),
-                            "status": info.get("status", "?"),
+                            "status": info.get("status") or "?",
                         })
-                except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
+                except Exception:
+                    # Skip only this process (it may have exited mid-scan);
+                    # never abort collecting the remaining processes.
                     continue
         except Exception:
             pass

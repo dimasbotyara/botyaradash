@@ -28,7 +28,7 @@ class CPUCollector(BaseCollector):
         freq_current: Optional[float] = None
         freq_max: Optional[float] = None
 
-        if freq:
+        if freq and freq.current is not None:
             freq_current = round(freq.current, 0)
             freq_max = round(freq.max, 0) if freq.max else None
 

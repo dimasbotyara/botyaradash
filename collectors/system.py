@@ -21,15 +21,14 @@ class SystemCollector(BaseCollector):
         return "system"
 
     def collect(self) -> dict[str, Any]:
-        uptime_seconds = int(time.time() - psutil.boot_time())
-        uptime = str(datetime.timedelta(seconds=uptime_seconds))
+        boot_time = psutil.boot_time()
+        uptime_seconds = int(time.time() - boot_time)
+        uptime = str(datetime.timedelta(seconds=max(0, uptime_seconds)))
 
         return {
             **self._static_info,
             "uptime": uptime,
             "uptime_seconds": uptime_seconds,
-            "boot_time": datetime.datetime.fromtimestamp(
-                psutil.boot_time()
-            ).isoformat(),
+            "boot_time": datetime.datetime.fromtimestamp(boot_time).isoformat(),
             "current_time": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         }

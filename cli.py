@@ -28,9 +28,9 @@ from i18n import SUPPORTED_LANGUAGES
 )
 @click.option(
     "--refresh",
-    type=float,
+    type=click.FloatRange(min=0, min_open=True),
     default=None,
-    help="Refresh rate in seconds.",
+    help="Refresh interval in seconds (must be > 0).",
 )
 @click.option(
     "--export",
@@ -41,9 +41,9 @@ from i18n import SUPPORTED_LANGUAGES
 )
 @click.option(
     "--export-interval",
-    type=int,
+    type=click.IntRange(min=0),
     default=None,
-    help="Auto-export interval in seconds.",
+    help="Auto-export interval in seconds (0 disables auto-export).",
 )
 @click.option(
     "--no-gpu",
@@ -53,13 +53,13 @@ from i18n import SUPPORTED_LANGUAGES
 )
 @click.option(
     "--processes",
-    type=int,
+    type=click.IntRange(min=0),
     default=None,
     help="Number of top processes to show.",
 )
 @click.option(
     "--bar-width",
-    type=int,
+    type=click.IntRange(min=0),
     default=None,
     help="Progress bar width.",
 )
@@ -84,24 +84,26 @@ def main(
     """botyaradash — A powerful system monitoring dashboard."""
     from app import App
 
+    # NOTE: check `is not None`, not truthiness — 0 is a valid value for
+    # --export-interval (disable), --processes and --bar-width.
     overrides = {}
-    if theme:
-        overrides["theme"] = theme
-    if lang:
-        overrides["language"] = lang
-    if layout:
-        overrides["layout"] = layout
-    if refresh:
+    if theme is not None:
+        overrides["theme"] = theme.lower()
+    if lang is not None:
+        overrides["language"] = lang.lower()
+    if layout is not None:
+        overrides["layout"] = layout.lower()
+    if refresh is not None:
         overrides["refresh_rate"] = refresh
-    if export_fmt:
-        overrides["export_format"] = export_fmt
-    if export_interval:
+    if export_fmt is not None:
+        overrides["export_format"] = export_fmt.lower()
+    if export_interval is not None:
         overrides["export_interval"] = export_interval
     if no_gpu:
         overrides["show_gpu"] = False
-    if processes:
+    if processes is not None:
         overrides["process_count"] = processes
-    if bar_width:
+    if bar_width is not None:
         overrides["bar_width"] = bar_width
 
     app = App(overrides=overrides, save_on_exit=save_config)
